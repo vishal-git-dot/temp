@@ -128,21 +128,117 @@ const getMyDoctorProfile = async (req, res) => {
   }
 };
 
-// @desc    Update doctor profile (admin)
+// @desc    Update doctor profile + optional login (admin)
 // @route   PUT /api/doctors/:id
 // @access  Admin
 const updateDoctor = async (req, res) => {
   try {
     // block changing "user" via update to avoid accidental relinks
-    const { user, ...safeBody } = req.body;
+    const { user, email, password, ...safeBody } = req.body;
 
-    const updated = await Doctor.findByIdAndUpdate(req.params.id, safeBody, { new: true }).populate(
-      "user",
-      "name email role"
-    );
+    const doctor = await Doctor.findById(req.params.id).populate("user", "name email role");
+    if (!doctor) return res.status(404).json({ message: "Doctor not found" });
 
-    if (!updated) return res.status(404).json({ message: "Doctor not found" });
-    res.json(updated);
+    // -------------------------------
+    // 1) Update doctor profile fields
+    // -------------------------------
+    const updatedFields = {
+      ...safeBody,
+    };
+
+    // ensure availableTimeSlots remains array if provided
+    if ("availableTimeSlots" in safeBody) {
+      updatedFields.availableTimeSlots = Array.isArray(safeBody.availableTimeSlots)
+        ? safeBody.availableTimeSlots
+        : [];
+    }
+
+    // Always keep name in sync if you want:
+    // (optional) If you prefer NOT to sync, remove this section.
+    // We'll sync after user updates too.
+
+    // -------------------------------
+    // 2) Optional: update/create/link login user
+    // -------------------------------
+    const wantsEmailUpdate = typeof email === "string" && email.trim().length > 0;
+    const wantsPasswordUpdate = typeof password === "string" && password.trim().length > 0;
+
+    if (wantsEmailUpdate || wantsPasswordUpdate) {
+      // If updating password but doctor has no user yet, require email to create/link user.
+      if (wantsPasswordUpdate && !doctor.user && !wantsEmailUpdate) {
+        return res.status(400).json({
+          message: "To set a password for a doctor without login, please provide an email too.",
+        });
+      }
+
+      // Normalize email if provided
+      const normalizedEmail = wantsEmailUpdate ? String(email).toLowerCase().trim() : null;
+
+      let targetUser = null;
+
+      if (wantsEmailUpdate) {
+        // If email belongs to someone else:
+        const existingUser = await User.findOne({ email: normalizedEmail });
+
+        if (existingUser) {
+          if (existingUser.role !== "doctor") {
+            return res.status(400).json({
+              message: "Email already exists but is not a doctor account. Use a different email.",
+            });
+          }
+
+          // If existingUser is linked to another Doctor profile, block it
+          const alreadyLinked = await Doctor.findOne({
+            user: existingUser._id,
+            _id: { $ne: doctor._id },
+          }).select("_id");
+
+          if (alreadyLinked) {
+            return res.status(400).json({
+              message: "This doctor user is already linked to another doctor profile",
+            });
+          }
+
+          targetUser = existingUser;
+        } else {
+          // Create a new doctor user
+          targetUser = await User.create({
+            name: safeBody.name || doctor.name,
+            email: normalizedEmail,
+            password: wantsPasswordUpdate ? password.trim() : "Temp@12345", // fallback
+            role: "doctor",
+          });
+        }
+
+        // Link doctor profile to this user (if not already)
+        doctor.user = targetUser._id;
+      } else {
+        // No email update; use the currently linked user
+        targetUser = doctor.user ? await User.findById(doctor.user._id || doctor.user) : null;
+      }
+
+      // If we have a target user and password update requested
+      if (targetUser && wantsPasswordUpdate) {
+        targetUser.password = password.trim(); // hashed by model pre-save
+        // keep name in sync if doctor name updated
+        targetUser.name = safeBody.name || doctor.name;
+        await targetUser.save();
+      }
+
+      // If we updated email and the user existed and we want to sync name:
+      if (targetUser && wantsEmailUpdate) {
+        // If linking to an existing user, optionally sync name as well
+        targetUser.name = safeBody.name || doctor.name;
+        await targetUser.save();
+      }
+    }
+
+    // Apply updated doctor fields
+    Object.assign(doctor, updatedFields);
+    await doctor.save();
+
+    const populated = await Doctor.findById(doctor._id).populate("user", "name email role");
+    res.json(populated);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -165,7 +261,7 @@ module.exports = {
   createDoctor,
   getDoctors,
   getLoginEnabledDoctors,
-  getMyDoctorProfile, // ✅ export it
-  updateDoctor,
+  getMyDoctorProfile,
+  updateDoctor, // ✅ now supports email/password update
   deleteDoctor,
 };

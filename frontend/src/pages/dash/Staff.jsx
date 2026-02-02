@@ -26,6 +26,7 @@ const initialForm = {
 };
 
 const shifts = ["Morning", "Evening", "Night"];
+const roles = ["Nurse", "Technician", "Attendant", "Receptionist"]; // Add roles here
 
 function getUser() {
   try {
@@ -126,13 +127,20 @@ export default function Staff() {
             fullWidth
           />
 
+          {/* Role dropdown */}
           <TextField
             label="Role"
+            select
             value={form.role}
             onChange={(e) => setForm({ ...form, role: e.target.value })}
-            placeholder="Nurse / Technician / Attendant"
             fullWidth
-          />
+          >
+            {roles.map((role) => (
+              <MenuItem key={role} value={role}>
+                {role}
+              </MenuItem>
+            ))}
+          </TextField>
 
           <TextField
             select
