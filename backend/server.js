@@ -28,7 +28,7 @@ const io = new Server(server, {
   cors: {
     origin: "*", // later restrict to Netlify domain
     methods: ["GET", "POST"],
-    credentials: false,
+    credentials: true,
   },
 });
 
